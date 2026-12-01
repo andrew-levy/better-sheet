@@ -36,7 +36,12 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ReloadPlayground(model: PlaygroundModel, activityId: Int) {
+internal fun ReloadPlayground(
+    model: PlaygroundModel,
+    activityId: Int,
+    fragmentId: Int,
+    dispatchEvent: () -> Unit,
+) {
     val sheet = rememberSheetState(initialSnapPoint = "peek")
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -54,7 +59,10 @@ internal fun ReloadPlayground(model: PlaygroundModel, activityId: Int) {
                     Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text("Better Sheet", style = MaterialTheme.typography.headlineSmall)
+                    Row {
+                        Text("Better Sheet", style = MaterialTheme.typography.headlineSmall)
+                        TextButton(onClick = dispatchEvent) { Text("Event") }
+                    }
                     Text("Points ${model.points}")
                     Text("Result ${model.outcome}")
                     Text(stringResource(R.string.resource_probe))
@@ -70,7 +78,7 @@ internal fun ReloadPlayground(model: PlaygroundModel, activityId: Int) {
                         TextButton(onClick = model::measureAgain) { Text("Measure") }
                         TextButton(onClick = { scope.launch { list.scrollToItem(6) } }) { Text("Scroll") }
                     }
-                    Text("PID ${Process.myPid()} Activity $activityId")
+                    Text("PID ${Process.myPid()} Activity $activityId Fragment $fragmentId")
                     Text("Model ${System.identityHashCode(model)} Compose $compositionId")
                     Text("Sheet ${System.identityHashCode(sheet)}")
                 }

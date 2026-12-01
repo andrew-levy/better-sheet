@@ -36,6 +36,12 @@ class PlaygroundModel : ViewModel() {
         outcome = rules.label()
     }
 
+    internal fun handle(event: PlaygroundEvent) {
+        outcome = when (event) {
+            is PlaygroundEvent.Submit -> event.label()
+        }
+    }
+
     fun invokeListener() {
         outcome = listener()
     }

@@ -21,6 +21,10 @@ RULES = KOTLIN / "ReloadRules.kt"
 SIGNATURE = KOTLIN / "SignatureRules.kt"
 FIELD_RULES = KOTLIN / "FieldRules.kt"
 HEADING = KOTLIN / "PatchableHeading.kt"
+FRAGMENT = KOTLIN / "PlaygroundFragment.kt"
+EVENT = KOTLIN / "PlaygroundEvent.kt"
+DEBUG_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
+MAIN_ACTIVITY = APP + "/.MainActivity"
 SNAP_POINT = REPO / "better-sheet/src/main/java/dev/better/sheet/SheetSnapPoint.kt"
 STRINGS = ROOT / "app/src/main/res/values/strings.xml"
 NEW_RULE = KOTLIN / "NewRule.kt"
@@ -247,6 +251,24 @@ def verify(device, watcher, probe_signature_removal):
     ], lambda: expect(lambda texts: "Updated sheet" in texts, "the updated heading"))
     expect(lambda texts: "Hot reload sheet" in texts, "the restored heading")
 
+    action("Event", "Result Sent Draft")
+    apply("Logic called by the existing Fragment", [
+        Edit(FRAGMENT, "PlaygroundEvent.Submit(EventMode.DRAFT)",
+             "PlaygroundEvent.Submit(EventMode.PREVIEW)"),
+    ], lambda: action("Event", "Result Sent Preview"))
+    action("Event", "Result Sent Draft")
+
+    apply("Existing enum method body", [
+        Edit(EVENT, 'name.lowercase().replaceFirstChar { it.titlecase() }', '"Enum updated"'),
+    ], lambda: action("Event", "Result Sent Enum updated"))
+    action("Event", "Result Sent Draft")
+
+    apply("Existing data-class event method body", [
+        Edit(EVENT, 'fun label(): String = "Sent ${mode.label()}"',
+             'fun label(): String = "Updated ${mode.label()}"'),
+    ], lambda: action("Event", "Result Updated Draft"))
+    action("Event", "Result Sent Draft")
+
     apply("Logic called by an existing ViewModel", [
         Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 5"),
     ], lambda: action("Award", "Points 6"))
@@ -346,19 +368,66 @@ def verify(device, watcher, probe_signature_removal):
         print("PASS Add a writable field to a retained object", flush=True)
 
 
+def benchmark_redeploy(device, output):
+    # The watcher is stopped before changing the loaded types' structure.
+    _, _, previous_pid = device.install_identity()
+    baseline_event = '''    PREVIEW;
+
+    fun label(): String = name.lowercase().replaceFirstChar { it.titlecase() }
+}
+
+internal sealed interface PlaygroundEvent {
+    data class Submit(val mode: EventMode) : PlaygroundEvent {
+        fun label(): String = "Sent ${mode.label()}"
+    }
+}'''
+    updated_event = baseline_event.replace("    PREVIEW;", "    PREVIEW, PUBLISHED;").replace(
+        "val mode: EventMode)", "val mode: EventMode, val revision: String)"
+    ).replace('"Sent ${mode.label()}"', '"Sent ${mode.label()} • $revision"')
+    with patched([
+        Edit(EVENT, baseline_event, updated_event),
+        Edit(FRAGMENT, "PlaygroundEvent.Submit(EventMode.DRAFT)",
+             'PlaygroundEvent.Submit(EventMode.PUBLISHED, "Revision 2")'),
+    ]):
+        start = time.monotonic()
+        run(str(ROOT / "gradlew"), output / "redeploy-build.log", ":app:assembleDebug")
+        built = time.monotonic()
+        print(device.adb("install", "-r", str(DEBUG_APK)), end="")
+        installed = time.monotonic()
+        device.adb("shell", "am", "force-stop", APP)
+        launch = device.adb("shell", "am", "start", "-W", "-n", MAIN_ACTIVITY)
+        launched = time.monotonic()
+        (output / "redeploy-launch.log").write_text(launch)
+
+        nodes = device.wait(lambda texts: "Event" in texts, "the redeployed Fragment")
+        device.tap(nodes, label="Event")
+        device.wait(lambda texts: "Result Sent Published • Revision 2" in texts,
+                    "the new enum entry and event payload")
+        if device.install_identity()[2] == previous_pid:
+            raise RuntimeError("Expected a new process after redeploy")
+        print(
+            "PASS Incremental redeploy without clean: "
+            f"build {built - start:.1f}s, install {installed - built:.1f}s, "
+            f"launch {launched - installed:.1f}s, total {launched - start:.1f}s",
+            flush=True,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path, help="Path to the 0.2.0 bin/cli launcher")
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     parser.add_argument("--probe-signature-removal", action="store_true",
                         help="Also attempt replacement of an existing method descriptor, which may close the app")
+    parser.add_argument("--benchmark-redeploy", action="store_true",
+                        help="Also time a warm debug build, install, and restart after a structural edit")
     parser.add_argument("--output", type=Path, default=ROOT / "build/verification")
     options = parser.parse_args()
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     dirty = subprocess.check_output([
         "git", "status", "--porcelain", "--",
-        *[str(path.relative_to(REPO)) for path in (RULES, SIGNATURE, FIELD_RULES, HEADING, SNAP_POINT, STRINGS, NEW_RULE, EXTRA_HEADING)],
+        *[str(path.relative_to(REPO)) for path in (RULES, SIGNATURE, FIELD_RULES, HEADING, SNAP_POINT, STRINGS, NEW_RULE, EXTRA_HEADING, FRAGMENT, EVENT)],
     ], cwd=REPO, text=True)
     if dirty:
         raise RuntimeError("Use a clean checkout for the files edited by this verifier:\n" + dirty)
@@ -380,6 +449,10 @@ def main():
     try:
         watcher = Watcher([host, "watch", *profile], output / "watch.log")
         verify(device, watcher, options.probe_signature_removal)
+        if options.benchmark_redeploy:
+            watcher.close()
+            watcher = None
+            benchmark_redeploy(device, output)
     except Exception:
         try:
             crash_log = device.adb("logcat", "-d", "-b", "crash")

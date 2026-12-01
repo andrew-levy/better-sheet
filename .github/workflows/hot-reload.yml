@@ -52,7 +52,7 @@ jobs:
           disable-animations: true
           script: |
             mkdir -p hot-reload/build/verification
-            bash -o pipefail -c 'python3 -u hot-reload/verify.py --cli "$HOTRELOAD_CLI" 2>&1 | tee hot-reload/build/verification/results.log'
+            bash -o pipefail -c 'python3 -u hot-reload/verify.py --cli "$HOTRELOAD_CLI" --benchmark-redeploy 2>&1 | tee hot-reload/build/verification/results.log'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
