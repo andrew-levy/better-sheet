@@ -276,6 +276,11 @@ def verify(device, watcher, probe_signature_removal):
         Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 3"),
     ], lambda: action("Award", "Points 10"))
 
+    action("Job", "Result Running")
+    apply("Resume a job that was suspended before reload", [
+        Edit(RULES, 'return "Job baseline"', 'return "Job resumed after reload"'),
+    ], lambda: action("Resume", "Result Job resumed after reload"))
+
     def run_updated_job():
         action("Job", "Result Running")
         action("Resume", "Result Job updated")
@@ -317,10 +322,7 @@ def verify(device, watcher, probe_signature_removal):
     if failures:
         raise RuntimeError("Extended cases failed: " + ", ".join(failures))
 
-    action("Job", "Result Running")
-    apply("Resume a job that was suspended before reload", [
-        Edit(RULES, 'return "Job baseline"', 'return "Job resumed after reload"'),
-    ], lambda: action("Resume", "Result Job resumed after reload"))
+    expect(lambda texts: "Hot reload sheet" in texts, "the sheet after the source restores")
 
     if probe_signature_removal:
         apply("Replace a method signature and recompile its caller", [
