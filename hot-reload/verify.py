@@ -19,6 +19,7 @@ APP = "dev.better.sheet.hotreload"
 KOTLIN = ROOT / "app/src/main/kotlin/dev/better/sheet/hotreload"
 RULES = KOTLIN / "ReloadRules.kt"
 SIGNATURE = KOTLIN / "SignatureRules.kt"
+FIELD_RULES = KOTLIN / "FieldRules.kt"
 HEADING = KOTLIN / "PatchableHeading.kt"
 SNAP_POINT = REPO / "better-sheet/src/main/java/dev/better/sheet/SheetSnapPoint.kt"
 STRINGS = ROOT / "app/src/main/res/values/strings.xml"
@@ -331,6 +332,19 @@ def verify(device, watcher, probe_signature_removal):
             Edit(SIGNATURE, "fun invoke(): String = rules.label()", 'fun invoke(): String = rules.label("Reloaded")'),
         ], lambda: action("Signature", "Result Reloaded signature"))
 
+    # This comes last because retiring an added field requires a new baseline.
+    action("Measure", "Result Field baseline")
+    offset = watcher.offset()
+    with patched([
+        Edit(FIELD_RULES, 'fun next(): String = "Field baseline"',
+             'private var count: Int = 0\n\n    fun next(): String {\n        count++\n        return "Field $count"\n    }'),
+    ]):
+        print("\nAdd a writable field to a retained object", flush=True)
+        print(watcher.reload(offset), flush=True)
+        action("Measure", "Result Field 1")
+        action("Measure", "Result Field 2")
+        print("PASS Add a writable field to a retained object", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -344,7 +358,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     dirty = subprocess.check_output([
         "git", "status", "--porcelain", "--",
-        *[str(path.relative_to(REPO)) for path in (RULES, SIGNATURE, HEADING, SNAP_POINT, STRINGS, NEW_RULE, EXTRA_HEADING)],
+        *[str(path.relative_to(REPO)) for path in (RULES, SIGNATURE, FIELD_RULES, HEADING, SNAP_POINT, STRINGS, NEW_RULE, EXTRA_HEADING)],
     ], cwd=REPO, text=True)
     if dirty:
         raise RuntimeError("Use a clean checkout for the files edited by this verifier:\n" + dirty)

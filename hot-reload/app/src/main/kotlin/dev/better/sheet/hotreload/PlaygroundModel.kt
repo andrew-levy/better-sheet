@@ -17,6 +17,7 @@ class PlaygroundModel : ViewModel() {
     private val rules = ReloadRules()
     private val listener = rules.makeListener("Listener")
     private val signature = SignatureCaller()
+    private val fieldRules = FieldRules()
     private val resumeSignal = Channel<Unit>()
     private var pendingJob: Job? = null
     var draft by mutableStateOf("")
@@ -55,6 +56,7 @@ class PlaygroundModel : ViewModel() {
 
     fun measureAgain() {
         measurements++
+        outcome = fieldRules.next()
     }
 
     override fun onCleared() {
