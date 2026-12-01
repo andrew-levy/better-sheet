@@ -14,7 +14,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets.named("main") {
-        kotlin.srcDir("../../better-sheet/src/main/java")
+        kotlin.directories += "../../better-sheet/src/main/java"
         manifest.srcFile("../../better-sheet/src/main/AndroidManifest.xml")
     }
 }
