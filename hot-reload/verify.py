@@ -269,6 +269,23 @@ def verify(device, watcher, probe_signature_removal):
     ], lambda: action("Event", "Result Updated Draft"))
     action("Event", "Result Sent Draft")
 
+    def requires_redeploy(label, edit):
+        offset = watcher.offset()
+        with patched([edit]):
+            result = watcher.wait_for(RESULT.search, offset)
+            if result[1] != "cannot hot-swap:":
+                raise RuntimeError(f"{label} unexpectedly produced {result[0]}")
+            print(result[0], flush=True)
+            action("Event", "Result Sent Draft")
+            offset = watcher.offset()
+        watcher.wait_for(lambda log: "no bytecode changes" in log, offset)
+        print("PASS Rebuild required for " + label, flush=True)
+
+    requires_redeploy("a new enum entry", Edit(EVENT, "    PREVIEW;", "    PREVIEW, PUBLISHED;"))
+    requires_redeploy("a changed event constructor", Edit(
+        EVENT, "val mode: EventMode)", 'val mode: EventMode, val revision: String = "Original")'
+    ))
+
     apply("Logic called by an existing ViewModel", [
         Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 5"),
     ], lambda: action("Award", "Points 6"))

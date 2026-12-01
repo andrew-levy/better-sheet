@@ -53,10 +53,10 @@ The verifier prints PASS after each visible result and state check. The field pr
 | --- | --- |
 | Existing Fragment listener, event handler, or enum or data-class method body | Try live reload. Trigger the action again to exercise the updated body. |
 | Fragment lifecycle or view initialization that already ran | Re-enter the screen or recreate its Fragment/view so the changed code runs again. This recreates view-local state. |
-| Added or reordered enum entry, changed data-class constructor or event payload, removed method signature | Use an incremental debug build and app restart as the default. These edits can invalidate live instances, generated methods or callers. |
+| Added or reordered enum entry, changed data-class constructor or event payload, removed method signature | Use an incremental debug build and app restart as the default. The verifier checks that the live engine rejects both an added enum entry and a changed event constructor while the existing screen still works. |
 | Manifest or newly allocated Android resource ID | Build and install the updated debug APK so Android sees the package changes. |
 
-Use the same app module, variant and working directory as the running demo, and keep the Gradle daemon and build outputs warm. To redeploy manually, stop the watcher, run `./gradlew :app:installDebug` from this directory, then relaunch the app. This reuses up-to-date task outputs and replaces the installed APK while keeping app data. Relaunching creates a new process. In-memory state has to be recreated or restored by the app.
+Use the same app module, variant and working directory as the running demo, and keep the Gradle daemon and build outputs warm. To return directly to hot reload, stop the watcher and run `"$HOTRELOAD_CLI" prepare --profile better-sheet-demo`, then start the watcher again. For a plain debug redeploy, run `./gradlew :app:installDebug` and relaunch the app. This reuses up-to-date task outputs and replaces the installed APK while keeping app data. Relaunching creates a new process. In-memory state has to be recreated or restored by the app.
 
 To measure the fallback on a connected device, run:
 
