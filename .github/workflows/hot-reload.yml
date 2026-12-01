@@ -1,0 +1,58 @@
+name: Better Sheet Hot Reload
+
+on:
+  push:
+    branches: [demo/android-hot-reload]
+    paths:
+      - 'hot-reload/**'
+      - 'better-sheet/src/main/**'
+      - '.github/workflows/hot-reload.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: better-sheet-hot-reload-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the debug baseline and install the CLI
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          curl --fail --location --retry 3 https://github.com/xception-hash/compose-hot-reload/releases/download/0.2.0/cli.zip -o "$RUNNER_TEMP/hotreload-cli.zip"
+          unzip -q "$RUNNER_TEMP/hotreload-cli.zip" -d "$RUNNER_TEMP/hotreload"
+          echo "HOTRELOAD_CLI=$RUNNER_TEMP/hotreload/cli/bin/cli" >> "$GITHUB_ENV"
+          ./hot-reload/gradlew -p hot-reload :app:assembleDebug
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_4
+          ram-size: 3072M
+          disable-animations: true
+          script: |
+            set -o pipefail
+            mkdir -p hot-reload/build/verification
+            python3 -u hot-reload/verify.py --cli "$HOTRELOAD_CLI" 2>&1 | tee hot-reload/build/verification/results.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hot-reload-verification
+          path: hot-reload/build/verification/

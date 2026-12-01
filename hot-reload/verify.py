@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Run real source edits against a single installed Better Sheet demo."""
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parent
+REPO = ROOT.parent
+APP = "dev.better.sheet.hotreload"
+KOTLIN = ROOT / "app/src/main/kotlin/dev/better/sheet/hotreload"
+RULES = KOTLIN / "ReloadRules.kt"
+MODEL = KOTLIN / "PlaygroundModel.kt"
+HEADING = KOTLIN / "PatchableHeading.kt"
+SNAP_POINT = REPO / "better-sheet/src/main/java/dev/better/sheet/SheetSnapPoint.kt"
+STRINGS = ROOT / "app/src/main/res/values/strings.xml"
+NEW_RULE = KOTLIN / "NewRule.kt"
+RESULT = re.compile(r"(?m)^(hot-swapped:|interpreted:|resource-swapped:|(?:.* )?compile failed|cannot hot-swap:|recomposition failed:)(.*)$")
+
+
+@dataclass(frozen=True)
+class Edit:
+    path: Path
+    before: str
+    after: str
+
+
+@contextmanager
+def patched(edits):
+    touched = []
+    try:
+        for edit in edits:
+            original = edit.path.read_text() if edit.path.exists() else None
+            if original is None and edit.before:
+                raise RuntimeError(f"Missing {edit.path.relative_to(REPO)}")
+            if original is not None and (not edit.before or original.count(edit.before) != 1):
+                raise RuntimeError(f"Expected the baseline in {edit.path.relative_to(REPO)}")
+            updated = original.replace(edit.before, edit.after) if original is not None else edit.after
+            edit.path.write_text(updated)
+            touched.append((edit.path, original, updated))
+        yield
+    finally:
+        conflicts = []
+        for path, original, updated in reversed(touched):
+            if not path.exists() or path.read_text() != updated:
+                conflicts.append(str(path.relative_to(REPO)))
+            elif original is None:
+                path.unlink()
+            else:
+                path.write_text(original)
+        if conflicts:
+            raise RuntimeError(f"Concurrent edits preserved in {', '.join(conflicts)}")
+
+
+class Device:
+    def __init__(self, serial):
+        self.command = ["adb", "-s", serial]
+        self.dump_path = "/data/local/tmp/better-sheet-reload-" + str(os.getpid()) + ".xml"
+
+    def adb(self, *args):
+        result = subprocess.run(
+            [*self.command, *args], check=True, capture_output=True, text=True, timeout=45
+        )
+        return result.stdout
+
+    def snapshot(self):
+        self.adb("shell", "uiautomator", "dump", self.dump_path)
+        return list(ET.fromstring(self.adb("shell", "cat", self.dump_path)).iter("node"))
+
+    def wait(self, predicate, description):
+        deadline = time.monotonic() + 45
+        last = "no UI dump"
+        while time.monotonic() < deadline:
+            try:
+                nodes = self.snapshot()
+                texts = {node.get("text", "") for node in nodes}
+                if predicate(texts):
+                    return nodes
+                last = ", ".join(sorted(texts - {""}))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError) as error:
+                last = str(error)
+            time.sleep(1)
+        raise RuntimeError(f"Timed out waiting for {description}. Last observed UI: {last}")
+
+    def tap(self, nodes, *, label=None, widget_class=None):
+        node = next(
+            (node for node in nodes if (
+                node.get("text") == label if label is not None else node.get("class") == widget_class
+            )),
+            None,
+        )
+        if node is None:
+            raise RuntimeError(f"Missing UI control {label or widget_class}")
+        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
+        self.adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+    def install_identity(self):
+        package = self.adb("shell", "dumpsys", "package", APP)
+        installed_at = re.search(r"(?m)^\s*lastUpdateTime=(.+)$", package)
+        if not installed_at:
+            raise RuntimeError("Android did not report an APK update time")
+        apk = self.adb("shell", "pm", "path", APP).strip()
+        pid = self.adb("shell", "pidof", APP).strip()
+        if not pid or not apk:
+            raise RuntimeError("The prepared app is no longer running")
+        return apk, installed_at.group(1), pid
+
+
+def text_of(nodes):
+    return {node.get("text", "") for node in nodes}
+
+
+def retained_state(nodes):
+    texts = text_of(nodes)
+    return tuple(next((text for text in texts if text.startswith(prefix)), None)
+                 for prefix in ("PID ", "Model ", "Sheet "))
+
+
+def sheet_position(texts):
+    for text in texts:
+        match = re.fullmatch(r"Snap (\w+) • Height (\d+) • Row (\d+)", text)
+        if match:
+            return match[1], int(match[2]), int(match[3])
+    return "", 0, 0
+
+
+class Watcher:
+    def __init__(self, command, output):
+        self.path = output
+        self.stream = output.open("w")
+        self.process = subprocess.Popen(command, stdout=self.stream, stderr=subprocess.STDOUT)
+        try:
+            self.wait_for(lambda log: "watching " in log, seconds=240)
+        except Exception:
+            self.close()
+            raise
+
+    def wait_for(self, match, offset=0, seconds=120):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            log = self.path.read_text(errors="replace")[offset:]
+            result = match(log)
+            if result:
+                return result
+            if self.process.poll() is not None:
+                raise RuntimeError(f"Watcher exited with {self.process.returncode}.\n{log[-5000:]}")
+            time.sleep(0.5)
+        raise RuntimeError(f"No matching reload result.\n{log[-5000:]}")
+
+    def reload(self, offset, *, compile_error=False):
+        def match(log):
+            results = list(RESULT.finditer(log))
+            if compile_error:
+                return next((item for item in results if "compile failed" in item[1]), None)
+            return next(iter(results), None)
+
+        result = self.wait_for(match, offset, seconds=75 if compile_error else 120)
+        if compile_error or result[1] in ("hot-swapped:", "interpreted:", "resource-swapped:"):
+            return result[0]
+        raise RuntimeError(result[0])
+
+    def offset(self):
+        return len(self.path.read_text(errors="replace"))
+
+    def close(self):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.stream.close()
+
+
+def run(host, log, *args):
+    result = subprocess.run(
+        [host, *args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, timeout=480,
+    )
+    log.write_text(result.stdout)
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+
+
+def verify(device, watcher):
+    draft = "ReloadDraft231"
+    nodes = device.wait(
+        lambda texts: "Hot reload sheet" in texts and sheet_position(texts)[1] > 250,
+        "the baseline sheet",
+    )
+    device.tap(nodes, widget_class="android.widget.EditText")
+    device.adb("shell", "input", "text", draft)
+    if "mInputShown=true" in device.adb("shell", "dumpsys", "input_method"):
+        device.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    nodes = device.wait(lambda texts: draft in texts and "Award" in texts, "the typed draft")
+    device.tap(nodes, label="Scroll")
+    nodes = device.wait(lambda texts: draft in texts and sheet_position(texts)[2] == 6,
+                        "the draft and scrolled list")
+    device.tap(nodes, label="Award")
+    nodes = device.wait(lambda texts: "Points 1" in texts, "the baseline Kotlin result")
+    identity = retained_state(nodes)
+    if None in identity:
+        raise RuntimeError(f"Incomplete baseline identities: {identity}")
+    package_identity = device.install_identity()
+
+    def expect(predicate, description):
+        updated = device.wait(predicate, description)
+        position = sheet_position(text_of(updated))
+        if retained_state(updated) != identity or draft not in text_of(updated):
+            raise RuntimeError(f"{description} reset an identity or the draft")
+        if position[0] != "peek" or position[2] != 6:
+            raise RuntimeError(f"{description} lost the snap point or scroll position: {position}")
+        if device.install_identity() != package_identity:
+            raise RuntimeError(f"{description} restarted the process or replaced the APK")
+        return updated
+
+    def action(button, expected):
+        device.tap(device.wait(lambda texts: button in texts, button), label=button)
+        return expect(lambda texts: expected in texts, expected)
+
+    def apply(label, edits, check):
+        offset = watcher.offset()
+        with patched(edits):
+            print(f"\n{label}", flush=True)
+            print(watcher.reload(offset), flush=True)
+            check()
+            offset = watcher.offset()
+        # Revert while keeping the same app and in-memory state for the next case.
+        print("PASS " + label, flush=True)
+        print("Restore " + watcher.reload(offset), flush=True)
+
+    apply("Compose body and typography", [
+        Edit(HEADING, 'Text("Hot reload sheet", style = MaterialTheme.typography.titleLarge)',
+             'Text("Updated sheet", style = MaterialTheme.typography.titleMedium)'),
+    ], lambda: expect(lambda texts: "Updated sheet" in texts, "the updated heading"))
+    expect(lambda texts: "Hot reload sheet" in texts, "the restored heading")
+
+    apply("Logic called by an existing ViewModel", [
+        Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 5"),
+    ], lambda: action("Award", "Points 6"))
+
+    baseline_height = sheet_position(text_of(nodes))[1]
+
+    def geometry():
+        device.tap(device.wait(lambda texts: "Measure" in texts, "Measure"), label="Measure")
+        expect(lambda texts: abs(sheet_position(texts)[1] - baseline_height - 32) <= 1,
+               "a 32 dp increase in the live Better Sheet height")
+
+    apply("Existing Better Sheet library method", [
+        Edit(SNAP_POINT, "return SheetSnapPoint(id, { height })",
+             "return SheetSnapPoint(id, { height + 32.dp })"),
+    ], geometry)
+
+    apply("Existing Android string resource", [
+        Edit(STRINGS, "Resource baseline", "Resource updated"),
+    ], lambda: expect(lambda texts: "Resource updated" in texts, "the resource overlay"))
+
+    offset = watcher.offset()
+    with patched([Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = missingReloadProbe")]):
+        print(watcher.reload(offset, compile_error=True), flush=True)
+        action("Award", "Points 7")
+    # A revert to last-good bytecode can legitimately be a no-op. A different
+    # valid edit below must apply to prove the watcher recovered.
+    apply("Compile-error recovery", [
+        Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 3"),
+    ], lambda: action("Award", "Points 10"))
+
+    # Exercise capabilities beyond body-only edits. Keep the successful baseline
+    # separate from engine-specific rejections and fail the full run if any fail.
+    extended = [
+        ("Retained listener lambda", [
+            Edit(RULES, '"$prefix baseline"', '"$prefix updated"'),
+        ], lambda: action("Listener", "Result Listener updated")),
+        ("Suspend function called after reload", [
+            Edit(RULES, 'return "Job baseline"', 'return "Job updated"'),
+        ], lambda: action("Job", "Result Job updated")),
+        ("New method in a loaded class", [
+            Edit(RULES, 'fun label(): String = "Rule baseline"',
+                 'fun label(): String = addedLabel()\n\n    private fun addedLabel(): String = "Added method"'),
+        ], lambda: action("Rules", "Result Added method")),
+        ("New class and updated caller", [
+            Edit(NEW_RULE, "", 'package dev.better.sheet.hotreload\n\ninternal class NewRule {\n    fun label(): String = "Added class"\n}\n'),
+            Edit(RULES, 'fun label(): String = "Rule baseline"', 'fun label(): String = NewRule().label()'),
+        ], lambda: action("Rules", "Result Added class")),
+        ("Signature and caller updated together", [
+            Edit(RULES, 'fun label(): String = "Rule baseline"', 'fun label(prefix: String): String = "$prefix signature"'),
+            Edit(MODEL, "outcome = rules.label()", 'outcome = rules.label("Reloaded")'),
+        ], lambda: action("Rules", "Result Reloaded signature")),
+    ]
+    failures = []
+    for label, edits, check in extended:
+        try:
+            apply(label, edits, check)
+        except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            failures.append(label)
+            print(f"FAIL {label}: {error}", flush=True)
+            # Let the watcher consume the source revert before the next case.
+            time.sleep(3)
+    if failures:
+        raise RuntimeError("Extended cases failed: " + ", ".join(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True, type=Path, help="Path to the 0.2.0 bin/cli launcher")
+    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
+    parser.add_argument("--output", type=Path, default=ROOT / "build/verification")
+    options = parser.parse_args()
+    output = options.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    dirty = subprocess.check_output([
+        "git", "status", "--porcelain", "--",
+        *[str(path.relative_to(REPO)) for path in (RULES, MODEL, HEADING, SNAP_POINT, STRINGS, NEW_RULE)],
+    ], cwd=REPO, text=True)
+    if dirty:
+        raise RuntimeError("Use a clean checkout for the six files edited by this verifier:\n" + dirty)
+    serial = options.serial or subprocess.check_output(["adb", "get-serialno"], text=True).strip()
+    device = Device(serial)
+    host = str(options.cli.resolve(strict=True))
+    # Select the isolated Gradle project and keep its temporary profile separate
+    # from the developer's normal hot-reload profiles.
+    os.environ["HOTRELOAD_CONFIG_DIR"] = str(output / "profiles")
+    profile = ["--profile", "better-sheet-check"]
+    run(host, output / "configure.log", "configure", "--project", str(ROOT),
+        "--save-as", "better-sheet-check", "--device", serial, "--variant", "debug")
+    run(host, output / "profile.log", "config", "show", *profile)
+    run(host, output / "prepare.log", "prepare", *profile)
+    run(host, output / "doctor.log", "doctor", *profile)
+    device.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    device.adb("shell", "wm", "dismiss-keyguard")
+    watcher = None
+    try:
+        watcher = Watcher([host, "watch", *profile], output / "watch.log")
+        verify(device, watcher)
+    except Exception:
+        with (output / "screen.png").open("wb") as screen:
+            subprocess.run([*device.command, "exec-out", "screencap", "-p"], stdout=screen, timeout=20)
+        raise
+    finally:
+        if watcher:
+            watcher.close()
+        device.adb("shell", "rm", "-f", device.dump_path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+        sys.exit(str(error))
