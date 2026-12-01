@@ -1,7 +1,5 @@
 package dev.better.sheet.hotreload
 
-import kotlinx.coroutines.delay
-
 internal class ReloadRules {
     fun pointsPerTap(): Int = 1
 
@@ -9,8 +7,8 @@ internal class ReloadRules {
 
     fun makeListener(prefix: String): () -> String = { "$prefix baseline" }
 
-    suspend fun jobLabel(): String {
-        delay(300)
+    suspend fun jobLabel(waitForSignal: suspend () -> Unit): String {
+        waitForSignal()
         return "Job baseline"
     }
 }

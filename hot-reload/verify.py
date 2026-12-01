@@ -18,11 +18,12 @@ REPO = ROOT.parent
 APP = "dev.better.sheet.hotreload"
 KOTLIN = ROOT / "app/src/main/kotlin/dev/better/sheet/hotreload"
 RULES = KOTLIN / "ReloadRules.kt"
-MODEL = KOTLIN / "PlaygroundModel.kt"
+SIGNATURE = KOTLIN / "SignatureRules.kt"
 HEADING = KOTLIN / "PatchableHeading.kt"
 SNAP_POINT = REPO / "better-sheet/src/main/java/dev/better/sheet/SheetSnapPoint.kt"
 STRINGS = ROOT / "app/src/main/res/values/strings.xml"
 NEW_RULE = KOTLIN / "NewRule.kt"
+EXTRA_HEADING = KOTLIN / "ExtraHeading.kt"
 RESULT = re.compile(r"(?m)^(hot-swapped:|interpreted:|resource-swapped:|(?:.* )?compile failed|cannot hot-swap:|recomposition failed:)(.*)$")
 
 
@@ -87,6 +88,8 @@ class Device:
                 last = ", ".join(sorted(texts - {""}))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError) as error:
                 last = str(error)
+            if self.adb("shell", "pidof", APP, "||", "true").strip() == "":
+                raise RuntimeError(f"The demo process exited while waiting for {description}")
             time.sleep(1)
         raise RuntimeError(f"Timed out waiting for {description}. Last observed UI: {last}")
 
@@ -190,7 +193,7 @@ def run(host, log, *args):
     result.check_returncode()
 
 
-def verify(device, watcher):
+def verify(device, watcher, probe_signature_removal):
     draft = "ReloadDraft231"
     nodes = device.wait(
         lambda texts: "Hot reload sheet" in texts and sheet_position(texts)[1] > 250,
@@ -273,15 +276,21 @@ def verify(device, watcher):
         Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 3"),
     ], lambda: action("Award", "Points 10"))
 
-    # Exercise capabilities beyond body-only edits. Keep the successful baseline
-    # separate from engine-specific rejections and fail the full run if any fail.
+    def run_updated_job():
+        action("Job", "Result Running")
+        action("Resume", "Result Job updated")
+
     extended = [
+        ("Add a composable and its call site", [
+            Edit(EXTRA_HEADING, "", 'package dev.better.sheet.hotreload\n\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\n\n@Composable\ninternal fun ExtraHeading() { Text("New composable") }\n'),
+            Edit(HEADING, 'style = MaterialTheme.typography.titleLarge)', 'style = MaterialTheme.typography.titleLarge)\n    ExtraHeading()'),
+        ], lambda: expect(lambda texts: "New composable" in texts, "the added composable")),
         ("Retained listener lambda", [
             Edit(RULES, '"$prefix baseline"', '"$prefix updated"'),
         ], lambda: action("Listener", "Result Listener updated")),
         ("Suspend function called after reload", [
             Edit(RULES, 'return "Job baseline"', 'return "Job updated"'),
-        ], lambda: action("Job", "Result Job updated")),
+        ], run_updated_job),
         ("New method in a loaded class", [
             Edit(RULES, 'fun label(): String = "Rule baseline"',
                  'fun label(): String = addedLabel()\n\n    private fun addedLabel(): String = "Added method"'),
@@ -290,10 +299,11 @@ def verify(device, watcher):
             Edit(NEW_RULE, "", 'package dev.better.sheet.hotreload\n\ninternal class NewRule {\n    fun label(): String = "Added class"\n}\n'),
             Edit(RULES, 'fun label(): String = "Rule baseline"', 'fun label(): String = NewRule().label()'),
         ], lambda: action("Rules", "Result Added class")),
-        ("Signature and caller updated together", [
-            Edit(RULES, 'fun label(): String = "Rule baseline"', 'fun label(prefix: String): String = "$prefix signature"'),
-            Edit(MODEL, "outcome = rules.label()", 'outcome = rules.label("Reloaded")'),
-        ], lambda: action("Rules", "Result Reloaded signature")),
+        ("Add a compatible overload and switch the caller", [
+            Edit(SIGNATURE, 'fun label(): String = "Signature baseline"',
+                 'fun label(): String = "Signature baseline"\n\n    fun label(prefix: String): String = "$prefix overload"'),
+            Edit(SIGNATURE, "fun invoke(): String = rules.label()", 'fun invoke(): String = rules.label("Reloaded")'),
+        ], lambda: action("Signature", "Result Reloaded overload")),
     ]
     failures = []
     for label, edits, check in extended:
@@ -307,21 +317,35 @@ def verify(device, watcher):
     if failures:
         raise RuntimeError("Extended cases failed: " + ", ".join(failures))
 
+    action("Job", "Result Running")
+    apply("Resume a job that was suspended before reload", [
+        Edit(RULES, 'return "Job baseline"', 'return "Job resumed after reload"'),
+    ], lambda: action("Resume", "Result Job resumed after reload"))
+
+    if probe_signature_removal:
+        apply("Replace a method signature and recompile its caller", [
+            Edit(SIGNATURE, 'fun label(): String = "Signature baseline"',
+                 'fun label(prefix: String): String = "$prefix signature"'),
+            Edit(SIGNATURE, "fun invoke(): String = rules.label()", 'fun invoke(): String = rules.label("Reloaded")'),
+        ], lambda: action("Signature", "Result Reloaded signature"))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path, help="Path to the 0.2.0 bin/cli launcher")
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
+    parser.add_argument("--probe-signature-removal", action="store_true",
+                        help="Also attempt replacement of an existing method descriptor, which may close the app")
     parser.add_argument("--output", type=Path, default=ROOT / "build/verification")
     options = parser.parse_args()
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     dirty = subprocess.check_output([
         "git", "status", "--porcelain", "--",
-        *[str(path.relative_to(REPO)) for path in (RULES, MODEL, HEADING, SNAP_POINT, STRINGS, NEW_RULE)],
+        *[str(path.relative_to(REPO)) for path in (RULES, SIGNATURE, HEADING, SNAP_POINT, STRINGS, NEW_RULE, EXTRA_HEADING)],
     ], cwd=REPO, text=True)
     if dirty:
-        raise RuntimeError("Use a clean checkout for the six files edited by this verifier:\n" + dirty)
+        raise RuntimeError("Use a clean checkout for the files edited by this verifier:\n" + dirty)
     serial = options.serial or subprocess.check_output(["adb", "get-serialno"], text=True).strip()
     device = Device(serial)
     host = str(options.cli.resolve(strict=True))
@@ -339,10 +363,17 @@ def main():
     watcher = None
     try:
         watcher = Watcher([host, "watch", *profile], output / "watch.log")
-        verify(device, watcher)
+        verify(device, watcher, options.probe_signature_removal)
     except Exception:
-        with (output / "screen.png").open("wb") as screen:
-            subprocess.run([*device.command, "exec-out", "screencap", "-p"], stdout=screen, timeout=20)
+        try:
+            crash_log = device.adb("logcat", "-d", "-b", "crash")
+            (output / "crash.log").write_text(crash_log)
+            if crash_log.strip():
+                print("\n".join(crash_log.splitlines()[-80:]), flush=True)
+            with (output / "screen.png").open("wb") as screen:
+                subprocess.run([*device.command, "exec-out", "screencap", "-p"], stdout=screen, timeout=20)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            print(f"Couldn't capture Android diagnostics: {error}", file=sys.stderr)
         raise
     finally:
         if watcher:

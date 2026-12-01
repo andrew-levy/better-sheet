@@ -62,9 +62,11 @@ internal fun ReloadPlayground(model: PlaygroundModel, activityId: Int) {
                         TextButton(onClick = model::award) { Text("Award") }
                         TextButton(onClick = model::evaluate) { Text("Rules") }
                         TextButton(onClick = model::invokeListener) { Text("Listener") }
+                        TextButton(onClick = model::evaluateSignature) { Text("Signature") }
                     }
                     Row {
                         TextButton(onClick = model::runJob) { Text("Job") }
+                        TextButton(onClick = model::resumeJob) { Text("Resume") }
                         TextButton(onClick = model::measureAgain) { Text("Measure") }
                         TextButton(onClick = { scope.launch { list.scrollToItem(6) } }) { Text("Scroll") }
                     }

@@ -7,13 +7,18 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 class PlaygroundModel : ViewModel() {
     private val scope = CoroutineScope(Dispatchers.Main)
     private val rules = ReloadRules()
     private val listener = rules.makeListener("Listener")
+    private val signature = SignatureCaller()
+    private val resumeSignal = Channel<Unit>()
+    private var pendingJob: Job? = null
     var draft by mutableStateOf("")
     var points by mutableIntStateOf(0)
         private set
@@ -34,9 +39,18 @@ class PlaygroundModel : ViewModel() {
         outcome = listener()
     }
 
+    fun evaluateSignature() {
+        outcome = signature.invoke()
+    }
+
     fun runJob() {
+        if (pendingJob?.isActive == true) return
         outcome = "Running"
-        scope.launch { outcome = rules.jobLabel() }
+        pendingJob = scope.launch { outcome = rules.jobLabel { resumeSignal.receive() } }
+    }
+
+    fun resumeJob() {
+        resumeSignal.trySend(Unit)
     }
 
     fun measureAgain() {
