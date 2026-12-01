@@ -1,7 +1,7 @@
 pluginManagement {
     repositories {
-        google()
         mavenCentral()
+        google()
         gradlePluginPortal()
         maven("https://jitpack.io") {
             content { includeGroup("com.github.xception-hash.compose-hot-reload") }
@@ -9,8 +9,10 @@ pluginManagement {
     }
     resolutionStrategy {
         eachPlugin {
-            if (requested.id.id == "dev.hotreload") {
-                useModule("com.github.xception-hash.compose-hot-reload:gradle-plugin:${requested.version}")
+            val version = requested.version ?: return@eachPlugin
+            when (requested.id.id) {
+                "dev.hotreload" -> useModule("com.github.xception-hash.compose-hot-reload:gradle-plugin:$version")
+                "org.jetbrains.kotlin.plugin.compose" -> useModule("org.jetbrains.kotlin:compose-compiler-gradle-plugin:$version")
             }
         }
     }

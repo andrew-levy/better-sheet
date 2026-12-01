@@ -38,9 +38,10 @@ jobs:
       - name: Build the debug baseline and install the CLI
         run: |
           curl --fail --location --retry 3 https://github.com/xception-hash/compose-hot-reload/releases/download/0.2.0/cli.zip -o "$RUNNER_TEMP/hotreload-cli.zip"
+          printf '%s  %s\n' 920fb7fe9aabdf847b8f4053037fed502123104780e2b9bd1e09ccd9512680ce "$RUNNER_TEMP/hotreload-cli.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/hotreload-cli.zip" -d "$RUNNER_TEMP/hotreload"
           echo "HOTRELOAD_CLI=$RUNNER_TEMP/hotreload/cli/bin/cli" >> "$GITHUB_ENV"
-          ./hot-reload/gradlew -p hot-reload :app:assembleDebug
+          ./hot-reload/gradlew -p hot-reload :app:assembleDebug --info
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
