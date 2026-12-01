@@ -1,5 +1,6 @@
 package dev.better.sheet.hotreload
 
+import android.content.Context
 import android.os.Process
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +25,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.better.sheet.BetterSheetHost
@@ -35,8 +38,19 @@ import dev.better.sheet.rememberSheetState
 import java.util.UUID
 import kotlinx.coroutines.launch
 
+internal fun createPlaygroundView(
+    context: Context,
+    model: PlaygroundModel,
+    activityId: Int,
+    fragmentId: Int,
+    dispatchEvent: () -> Unit,
+): ComposeView = ComposeView(context).apply {
+    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    setContent { ReloadPlayground(model, activityId, fragmentId, dispatchEvent) }
+}
+
 @Composable
-internal fun ReloadPlayground(
+private fun ReloadPlayground(
     model: PlaygroundModel,
     activityId: Int,
     fragmentId: Int,

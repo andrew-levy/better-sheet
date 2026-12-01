@@ -4,8 +4,6 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 
@@ -19,12 +17,7 @@ class PlaygroundFragment : Fragment() {
         val model = ViewModelProvider(activity)[PlaygroundModel::class.java]
         val activityId = System.identityHashCode(activity)
         val fragmentId = System.identityHashCode(this)
-        return ComposeView(requireContext()).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                ReloadPlayground(model, activityId, fragmentId, this@PlaygroundFragment::dispatchEvent)
-            }
-        }
+        return createPlaygroundView(requireContext(), model, activityId, fragmentId, ::dispatchEvent)
     }
 
     private fun dispatchEvent() {

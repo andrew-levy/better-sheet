@@ -222,8 +222,13 @@ def verify(device, watcher, probe_signature_removal):
     def expect(predicate, description):
         updated = device.wait(predicate, description)
         position = sheet_position(text_of(updated))
-        if retained_state(updated) != identity or draft not in text_of(updated):
-            raise RuntimeError(f"{description} reset an identity or the draft")
+        current_identity = retained_state(updated)
+        has_draft = draft in text_of(updated)
+        if current_identity != identity or not has_draft:
+            raise RuntimeError(
+                f"{description} changed retained state from {identity} to {current_identity}. "
+                f"Draft retained: {has_draft}"
+            )
         if position[0] != "peek" or position[2] != 6:
             raise RuntimeError(f"{description} lost the snap point or scroll position: {position}")
         if device.install_identity() != package_identity:
