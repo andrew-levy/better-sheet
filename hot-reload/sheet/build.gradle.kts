@@ -1,5 +1,6 @@
 plugins {
     id("com.android.library")
+    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("dev.hotreload")
 }
@@ -7,6 +8,7 @@ plugins {
 android {
     namespace = "dev.better.sheet"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
     defaultConfig { minSdk = 30 }
     buildFeatures { compose = true }
     compileOptions {
@@ -14,9 +16,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets.named("main") {
-        kotlin.directories += "../../better-sheet/src/main/java"
+        kotlin.srcDir("../../better-sheet/src/main/java")
         manifest.srcFile("../../better-sheet/src/main/AndroidManifest.xml")
     }
+}
+
+kotlin {
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 
 dependencies {
