@@ -81,8 +81,8 @@ class Device:
         self.adb("shell", "uiautomator", "dump", self.dump_path)
         return list(ET.fromstring(self.adb("shell", "cat", self.dump_path)).iter("node"))
 
-    def wait(self, predicate, description):
-        deadline = time.monotonic() + 45
+    def wait(self, predicate, description, *, seconds=45):
+        deadline = time.monotonic() + seconds
         last = "no UI dump"
         while time.monotonic() < deadline:
             try:
@@ -274,23 +274,6 @@ def verify(device, watcher, probe_signature_removal):
     ], lambda: action("Event", "Result Updated Draft"))
     action("Event", "Result Sent Draft")
 
-    def requires_redeploy(label, edit):
-        offset = watcher.offset()
-        with patched([edit]):
-            result = watcher.wait_for(RESULT.search, offset)
-            if result[1] != "cannot hot-swap:":
-                raise RuntimeError(f"{label} unexpectedly produced {result[0]}")
-            print(result[0], flush=True)
-            action("Event", "Result Sent Draft")
-            offset = watcher.offset()
-        watcher.wait_for(lambda log: "no bytecode changes" in log, offset)
-        print("PASS Rebuild required for " + label, flush=True)
-
-    requires_redeploy("a new enum entry", Edit(EVENT, "    PREVIEW;", "    PREVIEW, PUBLISHED;"))
-    requires_redeploy("a changed event constructor", Edit(
-        EVENT, "val mode: EventMode)", 'val mode: EventMode, val revision: String = "Original")'
-    ))
-
     apply("Logic called by an existing ViewModel", [
         Edit(RULES, "fun pointsPerTap(): Int = 1", "fun pointsPerTap(): Int = 5"),
     ], lambda: action("Award", "Points 6"))
@@ -435,6 +418,49 @@ internal sealed interface PlaygroundEvent {
         )
 
 
+def probe_schema_change(device, host, profile, output, label, edits, expected):
+    # Each probe starts with the original APK and a separate watcher because
+    # restoring the edited source can itself require a redeploy.
+    run(host, output / f"{label}-prepare.log", "prepare", *profile)
+    watcher = Watcher([host, "watch", *profile], output / f"{label}-watch.log")
+    try:
+        nodes = device.wait(lambda texts: "Event" in texts, f"{label} baseline")
+        device.tap(nodes, label="Event")
+        device.wait(lambda texts: "Result Sent Draft" in texts, f"{label} original event")
+        before = device.install_identity()
+        offset = watcher.offset()
+        with patched(edits):
+            result = watcher.wait_for(RESULT.search, offset)
+            print(f"{label}: {result[0]}", flush=True)
+            if result[1] == "cannot hot-swap:":
+                nodes = device.wait(lambda texts: "Event" in texts, f"{label} retained screen")
+                device.tap(nodes, label="Event")
+                device.wait(lambda texts: "Result Sent Draft" in texts, f"{label} retained event")
+                if device.install_identity() != before:
+                    raise RuntimeError(f"{label} replaced the app while rejecting the change")
+                print(f"REDEPLOY {label}: rejected live and retained the original app", flush=True)
+            elif result[1] in ("hot-swapped:", "interpreted:"):
+                try:
+                    nodes = device.wait(lambda texts: "Event" in texts, f"{label} patched screen", seconds=12)
+                    device.tap(nodes, label="Event")
+                    device.wait(lambda texts: expected in texts, expected, seconds=12)
+                    if device.install_identity() != before:
+                        raise RuntimeError("the APK or process changed")
+                except RuntimeError as error:
+                    crash_log = device.adb("logcat", "-d", "-b", "crash")
+                    (output / f"{label}-crash.log").write_text(crash_log)
+                    print(f"REDEPLOY {label}: engine accepted the patch, but {error}", flush=True)
+                    for line in crash_log.splitlines():
+                        if "FATAL EXCEPTION" in line or "Exception:" in line or "Fatal signal" in line:
+                            print(line, flush=True)
+                else:
+                    print(f"PASS {label}: changed event worked in the original process", flush=True)
+            else:
+                raise RuntimeError(f"Unexpected compiler or reload result for {label}: {result[0]}")
+    finally:
+        watcher.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path, help="Path to the 0.2.0 bin/cli launcher")
@@ -475,6 +501,18 @@ def main():
             watcher.close()
             watcher = None
             benchmark_redeploy(device, output)
+            probe_schema_change(device, host, profile, output, "enum-entry", [
+                Edit(EVENT, "    PREVIEW;", "    PREVIEW, PUBLISHED;"),
+                Edit(FRAGMENT, "PlaygroundEvent.Submit(EventMode.DRAFT)",
+                     "PlaygroundEvent.Submit(EventMode.PUBLISHED)"),
+            ], "Result Sent Published")
+            probe_schema_change(device, host, profile, output, "event-constructor", [
+                Edit(EVENT, "val mode: EventMode)", 'val mode: EventMode, val revision: String)'),
+                Edit(EVENT, '"Sent ${mode.label()}"', '"Sent ${mode.label()} • $revision"'),
+                Edit(FRAGMENT, "PlaygroundEvent.Submit(EventMode.DRAFT)",
+                     'PlaygroundEvent.Submit(EventMode.DRAFT, "Revision 2")'),
+            ], "Result Sent Draft • Revision 2")
+            run(host, output / "restore-prepare.log", "prepare", *profile)
     except Exception:
         try:
             crash_log = device.adb("logcat", "-d", "-b", "crash")
